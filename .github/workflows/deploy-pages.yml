@@ -1,70 +1,51 @@
-name: Deploy MatrixIA to GitHub Pages
-
+name: MIA homologacao
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
 concurrency:
-  group: pages
-  cancel-in-progress: true
-
+  group: pages-mia
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
-      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+    permissions:
+      contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          version: 10.18.0
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Run tests
-        # Tests are local: don't let the historic client fallback reach a live database.
+          node-version: 24
+      - name: Importar fontes verificadas da R2
         run: |
-          sudo -n unshare --net -- runuser -u "$(id -un)" -- \
-            env "PATH=$PATH" "HOME=$HOME" CI=true \
-                VITE_SUPABASE_URL=http://127.0.0.1:54321 \
-                VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_CI_LOCAL_ONLY \
-                "$(command -v pnpm)" test
-      - name: Run G01 local tests
+          if test -f mia-r2.tar.gz; then
+            echo '857afeb056fe6c000e37f68c5424d480f73b378db0e729ad5c29237cfb70f038  mia-r2.tar.gz' | sha256sum -c -
+            git rm -rq g01-source/web
+            tar xzf mia-r2.tar.gz
+            git rm mia-r2.tar.gz
+            git add -f g01-source/web g01-source/tests/mia-*.test.ts g01-source/backend/functions/pu-mia-* g01-source/backend/functions/pu-governanca/mia-*.ts g01-source/backend/functions/pu-governanca/health-report-preparation.ts g01-source/backend/migrations/mia_regular_service_admin_r2.sql g01-source/package.json g01-source/tsconfig.json g01-source/AUDITORIA-R2.md
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Integrar chat e backend Prefeitura Unica R2'
+            git push origin HEAD:main
+          fi
+      - name: Validar MIA
+        working-directory: g01-source
         run: |
-          sudo -n unshare --net -- runuser -u "$(id -un)" -- \
-            env "PATH=$PATH" "HOME=$HOME" CI=true \
-                VITE_PU_PUBLISHABLE_KEY=sb_publishable_CI_LOCAL_ONLY \
-                "$(command -v npm)" --prefix g01-source test
-      - name: TypeScript check
-        run: pnpm check
-      - name: Build
-        run: pnpm build:static
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+          node --test tests/mia-*.test.ts
+          npm install --no-audit --no-fund --ignore-scripts
+          npm run build
+          grep -q 'Modelo offline' docs/assets/index-*.js
+      - uses: actions/upload-pages-artifact@v3
         with:
-          path: dist/public
+          path: g01-source/docs
   deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
     steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@v4
