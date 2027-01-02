@@ -10,24 +10,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Sincronizar regras compartilhadas MS79
-        run: |
-          dir=g01-source/backend/functions/pu-governanca
-          if ! test -f "$dir/registry-rules.ts"; then
-            git fetch --depth=1 https://github.com/municipiopitangueiraspr-arch/matrixia.git ee10aaebdd4bea17e76dcfd9039c069327cb6562
-            git checkout FETCH_HEAD -- "$dir/registry-rules.ts" "$dir/care-rules.ts" "$dir/pharmacy-stock-review.ts"
-            git config user.name 'github-actions[bot]'
-            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git commit -m 'Incluir regras compartilhadas do ACS e farmacia'
-            git push origin HEAD:main
-          fi
       - name: Validar MIA
         working-directory: g01-source
         run: |
