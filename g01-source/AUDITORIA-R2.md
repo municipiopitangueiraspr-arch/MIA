@@ -1,0 +1,5 @@
+# MIA R2 — homologação com registros fictícios
+Origem MS79 e candidata R1. Backend Prefeitura Única, chat v9 e worker v8 com JWT. Publicação pelo repositório MIA. A chave de cliente do build é pública. Nunca adicionar segredos ao frontend.
+## Revisão independente para Dot
+Conferir a migração mia_regular_service_admin_r2, bloqueio de contas inativas, provisórias, técnicas e sem autorização, isolamento entre departamentos, mudança de lotação durante resposta e suspensão/revogação. A administração usa exclusivamente a função privada pu_entry.mia_service_change via operador do banco. A conta técnica deve continuar sem lotações ou jornadas. Os registros do piloto não concedem autorização.
+Executar node --test tests/mia-*.test.ts e npm run build. Comparar o resumo de “minhas pendências” com as jornadas usando duas contas sintéticas. Sem modelo, exigir identificação de consulta direta e recusa de outras solicitações. Com modelo, exigir heartbeat recente e pergunta inédita com resposta do Qwen. Registrar versão, horário, perfil, resultado e divergências sem credenciais. Não considerar inferência comprovada pelos testes locais.

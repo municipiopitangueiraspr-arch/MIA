@@ -1,15 +1,27 @@
-import {
-  Assignments,
-  Identity,
-  profile,
-  type Profile,
-  keyOf,
-  caption,
-} from "./Profile";
-import { Tour } from "./Tour";
+import {miaChat,miaChatStatus} from "./mia-chat-api";
+import "./mia-conversation.css";
+import {useUbsWorkAttention,type WorkStart} from "./useUbsWorkAttention";
+import {useFieldAttention} from "./useFieldAttention";
+import {TransactionNotice} from "./TransactionNotice";
+import {healthSetupAction} from "./Desk";
+import {healthReportAction} from "./Desk";
+import type {VisaRole} from "./SanitaryWorkspace";
+import {visaActions} from "./Desk";
+import type {EpiRole} from "./EpiWorkspace";
+import {epiActions} from "./Desk";
+import {aceActions} from "./Desk";
+import { PrivateG03Desk } from "./PrivateG03Desk";
+import { adminJourneys, administrativeActions, AdminJourneysPanel, type JourneyId } from "./AdminJourneys";
 import { MatrixHeader } from "./MatrixHeader";
+import { ProfileView, contextKey, type PersonalProfile } from "./Profile";
+import { profileApi } from "./profileApi";
+import { Desk, deskActions, healthFoundationActions, healthRegistryActions, acsFieldActions, acsRegistryAction, acsReviewAction, acsCareActions, healthCatalogAction, ubsActions, type Destination } from "./Desk";
+import { Structure, orgActive, type Org } from "./Structure";
+export { Structure } from "./Structure";
+import { Accounts, newAccountListMemory, type AccountRun } from "./Accounts";
+export { Accounts } from "./Accounts";
 import { MiaAvatar } from "./MiaAvatar";
-import { useState, useEffect, useRef, type FormEvent } from "react";
+import { useState, useEffect, useRef, useMemo, lazy, Suspense, Component, type ReactNode, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowRight,
@@ -21,22 +33,47 @@ import {
   ChevronLeft,
 } from "lucide-react";
 import { api, client } from "./api";
-import { parseDxf, type Feature } from "./dxf";
 import "./style.css";
-type Context = { state: string; name: string; admin: boolean; secs: string[] };
-type Org = {
-  name: string;
-  code: string;
-  id: string;
-  sec: string;
-  dept: string;
-};
+import "./status-visual.css";
+import "./workspace-desk.css";
+
+const HealthSetupWorkspace=lazy(()=>import("./HealthSetupWorkspace").then(m=>({default:m.HealthSetupWorkspace})));
+const HealthReportWorkspace=lazy(()=>import("./HealthReportWorkspace").then(m=>({default:m.HealthReportWorkspace})));
+const SanitaryWorkspace=lazy(()=>import("./SanitaryWorkspace").then(m=>({default:m.SanitaryWorkspace})));
+const EpiWorkspace=lazy(()=>import("./EpiWorkspace").then(m=>({default:m.EpiWorkspace})));
+const AceWorkspace=lazy(()=>import("./AceWorkspace").then(m=>({default:m.AceWorkspace})));
+const VaccinationCatalogWorkspace=lazy(()=>import("./VaccinationCatalogWorkspace").then(m=>({default:m.VaccinationCatalogWorkspace})));
+const PharmacyWorkspace=lazy(()=>import("./PharmacyWorkspace").then(m=>({default:m.PharmacyWorkspace})));
+const HealthFoundation=lazy(()=>import("./HealthFoundation").then(m=>({default:m.HealthFoundation})));
+const TransportWorkspace=lazy(()=>import("./TransportWorkspace").then(m=>({default:m.TransportWorkspace})));
+const RegulationWorkspace=lazy(()=>import("./RegulationWorkspace").then(m=>({default:m.RegulationWorkspace})));
+const UbsWorkspace=lazy(()=>import("./UbsWorkspace").then(m=>({default:m.UbsWorkspace})));
+const UbsPanel=lazy(()=>import("./UbsPanel").then(m=>({default:m.UbsPanel})));
+const MiaSearchReschedule=lazy(()=>import("./MiaSearchReschedule").then(m=>({default:m.MiaSearchReschedule})));
+const AcsCareWorkspace=lazy(()=>import("./AcsCareWorkspace").then(m=>({default:m.AcsCareWorkspace})));
+const AcsRegistryWorkspace=lazy(()=>import("./AcsRegistryWorkspace").then(m=>({default:m.AcsRegistryWorkspace})));
+const AcsWorkspace=lazy(()=>import("./AcsWorkspace").then(m=>({default:m.AcsWorkspace})));
+const RegistryWorkspace=lazy(()=>import("./RegistryWorkspace").then(m=>({default:m.RegistryWorkspace})));
+class JourneyRenderBoundary extends Component<{children:ReactNode;back:()=>void},{failed:boolean}>{
+ state={failed:false};
+ static getDerivedStateFromError(){return {failed:true}}
+ render(){if(this.state.failed)return <section className="card" role="alert"><h1>Não foi possível carregar esta atividade.</h1><p>Volte ao Espaço MIA e tente novamente. Se persistir, atualize a página.</p><button type="button" onClick={this.props.back}>Voltar ao Espaço MIA</button></section>;return this.props.children;}
+}
+type Context = { state: string; name: string; admin: boolean; secs: string[];origin?:{status:string};functional_ready?:boolean;activation_revision?:string;admin_journeys?:unknown;health_foundation?:boolean;acs_field?:boolean;ace_field?:boolean;acs_registry?:boolean;acs_care?:boolean;ubs_roles?:string[] };
 type User = {
   subject: string;
   name: string;
   login: string;
   active: boolean;
   provisional: boolean;
+  reset_pending?: boolean;
+  reset_intent?: string|null;
+  reset_claim_intent?: string|null;
+  origin_id?:string|null;
+  origin_placement?:string|null;
+  origin_sec?:string|null;
+  origin_status?:"verified"|"pending_review"|"global_only"|"unlinked";
+  activation_revision?:string;
 };
 type Link = {
   subject: string;
@@ -61,568 +98,21 @@ type Layer = {
   scopes: string[];
 };
 type Fields = Record<string, string>;
-const labels: Fields = {
-  servidor: "Servidor comum",
-  operacional: "Servidor operacional",
-  secretario: "Secretário",
-  prefeito: "Prefeito",
-  admin: "Administrador do sistema",
-};
-const titles: Fields = {
-  section: "Secretaria",
-  unit: "Unidade",
-  department: "Departamento",
-};
 const read = (form: HTMLFormElement) =>
   Object.fromEntries(new FormData(form)) as Fields;
-function Role({ dir }: { dir: Dir }) {
-  const [role, set] = useState("servidor"),
-    [sec, pick] = useState("");
-  return (
-    <>
-      <label>
-        Papel
-        <select name="role" value={role} onChange={(e) => set(e.target.value)}>
-          {Object.entries(labels).map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {["admin", "prefeito"].includes(role) ? (
-        <p className="warn">
-          {role === "admin"
-            ? "O administrador poderá criar contas, definir papéis e compartilhar o mapa."
-            : "O papel de prefeito não concede administração de contas."}
-        </p>
-      ) : (
-        <>
-          <label>
-            Secretaria
-            <select
-              name="sec"
-              required
-              value={sec}
-              onChange={(e) => pick(e.target.value)}
-            >
-              <option value="">Escolha a pasta</option>
-              {dir.sections.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Unidade
-            <select name="unit" key={sec}>
-              <option value="">Somente secretaria</option>
-              {dir.units
-                .filter((u) => u.sec === sec)
-                .map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-        </>
-      )}
-    </>
-  );
-}
 type Run = (op: string, data: Fields, file?: File) => Promise<boolean>;
-export function Accounts({ dir, run }: { dir: Dir; run: Run }) {
-  const [person, set] = useState(""),
-    [query, search] = useState("");
-  function choose(subject: string) {
-    set(subject);
-    search("");
-  }
-  const found = dir.users.find((u) => u.subject === person);
-  async function save(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const form = e.currentTarget,
-      x = read(form);
-    if (
-      x.role === "admin" &&
-      !confirm("Confirmar administrador geral da prefeitura?")
-    )
-      return;
-    if (!found) {
-      x.intent = crypto.randomUUID();
-      (form.elements.namedItem("password") as HTMLInputElement).value = "";
-    }
-    if (await run(found ? "place" : "create", { ...x, subject: person }))
-      choose("");
-  }
-  return (
-    <div className="grid">
-      <section className="card">
-        <h2>Contas da prefeitura</h2>
-        <input
-          aria-label="Buscar usuário"
-          placeholder="Nome ou login"
-          value={query}
-          onChange={(e) => search(e.target.value)}
-        />
-        {dir.users
-          .filter((u) =>
-            (u.name + " " + u.login)
-              .toLowerCase()
-              .includes(query.toLowerCase()),
-          )
-          .map((u) => (
-            <button
-              key={u.subject}
-              className="line"
-              onClick={() => {
-                choose(u.subject);
-                document
-                  .getElementById("accountCard")
-                  ?.scrollIntoView({ block: "start" });
-              }}
-            >
-              <span>
-                {u.name}
-                <em>
-                  {u.login} ·{" "}
-                  {!u.active
-                    ? "Inativa"
-                    : u.provisional
-                      ? "Aguardando troca de senha"
-                      : "Ativa"}
-                </em>
-              </span>
-              <ArrowRight />
-            </button>
-          ))}
-        {dir.pending.length > 0 && (
-          <>
-            <h3>Criações a conferir</h3>
-            {dir.pending.map((p) => (
-              <p key={p.login}>
-                {p.name} · {p.login}
-              </p>
-            ))}
-            <p>Verifique o resultado com a administração antes de repetir.</p>
-          </>
-        )}
-      </section>
-      <section className="card" id="accountCard">
-        <h2>{found ? found.name : "Cadastrar usuário"}</h2>
-        {found && (
-          <>
-            <button onClick={() => choose("")}>Novo cadastro</button>
-            {dir.roles
-              .filter((r) => r.subject === person)
-              .map((r) => (
-                <div className="line" key={r.id}>
-                  <span>
-                    {labels[r.role]}
-                    <em>
-                      {dir.sections.find((s) => s.code === r.sec)?.name ||
-                        "Prefeitura"}{" "}
-                      · {dir.units.find((u) => u.id === r.unit)?.name}
-                    </em>
-                  </span>
-                  <button
-                    onClick={() => {
-                      if (
-                        confirm(
-                          "Retirar somente este vínculo de " + found.name + "?",
-                        )
-                      )
-                        void run("remove", { id: r.id });
-                    }}
-                  >
-                    Retirar vínculo
-                  </button>
-                </div>
-              ))}
-            <Assignments key={person} id={person} depts={dir.departments} />
-            <h3>Adicionar vínculo</h3>
-          </>
-        )}
-        <form key={person} onSubmit={save}>
-          {!found && (
-            <>
-              <label>
-                Nome completo
-                <input name="name" required minLength={2} maxLength={120} />
-              </label>
-              <label>
-                Login
-                <input
-                  name="login"
-                  autoComplete="off"
-                  required
-                  pattern="[a-z][a-z0-9_]{2,47}"
-                  placeholder="Ex.: ana_silva"
-                />
-              </label>
-              <label>
-                Senha provisória
-                <input
-                  name="password"
-                  type="password"
-                  autoComplete="new-password"
-                  minLength={12}
-                  maxLength={128}
-                  required
-                />
-              </label>
-              <p>
-                Use pelo menos 12 caracteres. A pessoa deverá trocar a senha no
-                primeiro acesso.
-              </p>
-            </>
-          )}
-          <Role dir={dir} />
-          <button className="primary">
-            {found ? "Adicionar vínculo" : "Criar conta"}
-          </button>
-        </form>
-      </section>
-    </div>
-  );
-}
-export function Structure({ dir, run }: { dir: Dir; run: Run }) {
-  const [type, set] = useState("section"),
-    [sec, pick] = useState("");
-  return (
-    <div className="grid">
-      <section className="card">
-        <h2>Estrutura municipal</h2>
-        {dir.sections.map((s) => (
-          <details key={s.code}>
-            <summary>{s.name}</summary>
-            {dir.departments
-              .filter((d) => d.sec === s.code)
-              .map((d) => (
-                <p key={d.code}>Departamento · {d.name}</p>
-              ))}
-            {dir.units
-              .filter((u) => u.sec === s.code)
-              .map((u) => (
-                <p key={u.id}>
-                  Unidade · {u.name}{" "}
-                  {
-                    dir.departments.find(
-                      (d) => d.sec === s.code && d.code === u.dept,
-                    )?.name
-                  }
-                </p>
-              ))}
-            {!dir.units.some((u) => u.sec === s.code) &&
-              !dir.departments.some((d) => d.sec === s.code) && (
-                <p>Sem departamentos ou unidades.</p>
-              )}
-          </details>
-        ))}
-      </section>
-      <section className="card">
-        <h2>Novo cadastro</h2>
-        <label>
-          O que deseja cadastrar?
-          <select
-            value={type}
-            onChange={(e) => {
-              set(e.target.value);
-              pick("");
-            }}
-          >
-            {Object.entries(titles).map(([v, t]) => (
-              <option key={v} value={v}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </label>
-        <form
-          key={type}
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const f = e.currentTarget;
-            if (await run(type, read(f))) {
-              f.reset();
-              pick("");
-            }
-          }}
-        >
-          {type !== "section" && (
-            <label>
-              Secretaria
-              <select
-                name="sec"
-                required
-                value={sec}
-                onChange={(e) => pick(e.target.value)}
-              >
-                <option value="">Escolha a pasta</option>
-                {dir.sections.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {type === "unit" && (
-            <label>
-              Departamento
-              <select name="dept" key={sec}>
-                <option value="">Direto na secretaria</option>
-                {dir.departments
-                  .filter((d) => d.sec === sec)
-                  .map((d) => (
-                    <option key={d.code} value={d.code}>
-                      {d.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          )}
-          <label>
-            Nome
-            <input name="name" minLength={2} maxLength={120} required />
-          </label>
-          <label>
-            Código interno
-            <input
-              name="code"
-              required
-              pattern="[a-z][a-z0-9_]{1,59}"
-              placeholder="Ex.: ubs_central"
-            />
-          </label>
-          <button className="primary">
-            Cadastrar {titles[type].toLowerCase()}
-          </button>
-        </form>
-      </section>
-    </div>
-  );
-}
-function Drawing({ items }: { items: Feature[] }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const c = ref.current!,
-      g = c.getContext("2d")!;
-    g.clearRect(0, 0, c.width, c.height);
-    let x = Infinity,
-      y = Infinity,
-      X = -Infinity,
-      Y = -Infinity;
-    for (const f of items)
-      for (let i = 0; i < f.xy.length; i += 2) {
-        x = Math.min(x, f.xy[i]);
-        X = Math.max(X, f.xy[i]);
-        y = Math.min(y, f.xy[i + 1]);
-        Y = Math.max(Y, f.xy[i + 1]);
-      }
-    const scale = Math.min(960 / (X - x || 1), 600 / (Y - y || 1));
-    g.strokeStyle = "#2858ac";
-    g.fillStyle = "#057976";
-    for (const f of items) {
-      g.beginPath();
-      for (let i = 0; i < f.xy.length; i += 2) {
-        const a = 20 + (f.xy[i] - x) * scale,
-          b = 620 - (f.xy[i + 1] - y) * scale;
-        if (f.xy.length === 2) g.fillRect(a - 2, b - 2, 4, 4);
-        else if (i === 0) g.moveTo(a, b);
-        else g.lineTo(a, b);
-      }
-      if (f.closed) g.closePath();
-      g.stroke();
-    }
-  }, [items]);
-  return (
-    <canvas aria-label="Prévia da camada" ref={ref} width={1000} height={640} />
-  );
-}
-export function Maps({
-  dir,
-  layers,
-  run,
-}: {
-  dir: Dir | null;
-  layers: Layer[];
-  run: Run;
-}) {
-  const [file, set] = useState<File>(),
-    [draft, preview] = useState<ReturnType<typeof parseDxf>>(),
-    [label, choose] = useState(""),
-    [msg, say] = useState(""),
-    [shown, show] = useState<{ label: string; features: Feature[] }>();
-  const seq = useRef(0);
-  return (
-    <div className="grid">
-      {dir && (
-        <section className="card">
-          <h2>Importar mapa DXF</h2>
-          <p>
-            Arquivo original preservado. Compartilhe cada camada depois de
-            conferir. Blocos e textos aparecem como pontos de referência.
-          </p>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const form = e.currentTarget;
-              if (
-                file &&
-                draft &&
-                (await run(
-                  "import",
-                  { version: String(new FormData(form).get("version")) },
-                  file,
-                ))
-              ) {
-                form.reset();
-                set(undefined);
-                preview(undefined);
-              }
-            }}
-          >
-            <label>
-              Arquivo DXF · até 10 MiB
-              <input
-                type="file"
-                accept=".dxf"
-                required
-                onChange={async (e) => {
-                  const f = e.target.files?.[0],
-                    s = ++seq.current;
-                  set(undefined);
-                  preview(undefined);
-                  say("");
-                  if (!f) return;
-                  try {
-                    if (f.size > 10485760) throw Error("Limite de 10 MiB.");
-                    const m = parseDxf(new Uint8Array(await f.arrayBuffer()));
-                    if (s !== seq.current) return;
-                    set(f);
-                    preview(m);
-                    choose([...m.layers].find(([, v]) => v.length)![0]);
-                  } catch (err) {
-                    if (seq.current === s) say((err as Error).message);
-                  }
-                }}
-              />
-            </label>
-            {msg && <p role="alert">{msg}</p>}
-            {draft && (
-              <>
-                <label>
-                  Prévia
-                  <select
-                    value={label}
-                    onChange={(e) => choose(e.target.value)}
-                  >
-                    {[...draft.layers]
-                      .filter(([, v]) => v.length)
-                      .map(([k, v]) => (
-                        <option key={k} value={k}>
-                          {k} · {v.length}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-                <Drawing items={draft.layers.get(label)!} />
-                <p>
-                  {draft.points} pontos. Elementos não desenhados:{" "}
-                  {Object.entries(draft.skipped)
-                    .map(([k, v]) => k + " (" + v + ")")
-                    .join(", ") || "nenhum"}
-                  .
-                </p>
-                <label>
-                  Nome desta versão
-                  <input
-                    required
-                    name="version"
-                    minLength={2}
-                    maxLength={120}
-                  />
-                </label>
-                <button className="primary">Importar versão</button>
-              </>
-            )}
-          </form>
-        </section>
-      )}
-      <section className="card">
-        <h2>Camadas disponíveis</h2>
-        {!layers.length && <p>Nenhuma camada disponível.</p>}
-        {shown && (
-          <>
-            <h3>{shown.label}</h3>
-            <Drawing items={shown.features} />
-          </>
-        )}
-        {layers.map((l) => (
-          <details key={l.id}>
-            <summary>
-              {l.version} · {l.label} ({l.total})
-            </summary>
-            <button
-              type="button"
-              onClick={async () => {
-                const s = ++seq.current;
-                show(undefined);
-                try {
-                  const data = await api("geometry", { layer: l.id });
-                  if (seq.current === s) {
-                    show({ ...data, label: l.label });
-                    say("");
-                  }
-                } catch {
-                  if (seq.current === s)
-                    say("Não foi possível consultar a camada.");
-                }
-              }}
-            >
-              Ver no mapa
-            </button>
-            {dir &&
-              dir.sections.map((s) => {
-                const yes = l.scopes.includes(s.code);
-                return (
-                  <div className="line" key={s.code}>
-                    {s.name}
-                    <button
-                      onClick={() => {
-                        if (
-                          confirm(
-                            (yes ? "Retirar de " : "Compartilhar com ") +
-                              s.name +
-                              " a camada " +
-                              l.label +
-                              "?",
-                          )
-                        )
-                          void run(yes ? "unshare" : "share", {
-                            layer: l.id,
-                            sec: s.code,
-                          });
-                      }}
-                    >
-                      {yes ? "Retirar" : "Compartilhar"}
-                    </button>
-                  </div>
-                );
-              })}
-          </details>
-        ))}
-        {msg && <p role="alert">{msg}</p>}
-      </section>
-    </div>
-  );
-}
+import { Maps } from "./Maps";
+import type {HealthTab} from "./HealthFoundation";
+import type {TransportRole} from "./TransportWorkspace";
+import type {RegRole} from "./RegulationWorkspace";
+import type {UbsRole} from "./UbsWorkspace";
+import type {RegistryTab} from "./RegistryWorkspace";
+export { Maps } from "./Maps";
 function App() {
-  const [tour, preview] = useState(false);
   const [passwordConfirmed, confirmPassword] = useState(false);
+  const [verifiedActor,setVerifiedActor]=useState("");
+  const [deskEpoch,setDeskEpoch]=useState(0);
+  const [workStart,setWorkStart]=useState<WorkStart>();
   const loginInput = useRef<HTMLInputElement>(null);
   const returnToLogin = useRef(false);
   useEffect(() => {
@@ -634,45 +124,60 @@ function App() {
   const [ctx, set] = useState<Context>(),
     [dir, data] = useState<Dir | null>(null),
     [layers, maps] = useState<Layer[]>([]);
-  const [page, go] = useState("mesa"),
+  const [mapError, setMapError] = useState(false);
+  const [mapNotices,setMapNotices]=useState(0);
+  const [route, go] = useState("mesa"),
     [msg, say] = useState(""),
     [busy, wait] = useState(false),
     [signed, mark] = useState(false);
-  const [me, identify] = useState<Profile>(),
-    [selected, select] = useState("");
-  const current =
-    me?.contexts.find((c) => keyOf(c) === selected) || me?.contexts[0];
-  const display = me?.preferred || ctx?.name || "";
+  const catalogue=ctx?.admin&&ctx.state==="ready"?adminJourneys(ctx.admin_journeys):[];
+  const selectedAdmin=route.startsWith("admin:")?catalogue.find(j=>"admin:"+j.id===route):undefined;
+  const page=selectedAdmin?.group??route;
   const lock = useRef(false);
+  const [toast,setToast]=useState<{kind:"success"|"info"|"error"|"warning";text:string;id:number}|null>(null);
+  const notify=(kind:"success"|"info"|"error"|"warning",text:string)=>setToast({kind,text,id:Date.now()});
+  useEffect(()=>{if(!toast||toast.kind==="error"||toast.kind==="warning")return;const timer=window.setTimeout(()=>setToast(null),4500);return()=>window.clearTimeout(timer)},[toast]);
+  const lastRefresh=useRef(0);
+  const [silent,setSilent]=useState(false);
+  const [profile, setProfile] = useState<PersonalProfile|null>(null);
+  const [profileError, setProfileError] = useState("");
+  const [selection, selectContext] = useState("");
+  async function refreshProfile() {
+    try { const p=await profileApi(); setProfile(p); setProfileError(""); selectContext(old=>p.contexts.some(c=>contextKey(c)===old)?old:(p.contexts[0]?contextKey(p.contexts[0]):"")); }
+    catch(e) { setProfile(null); setProfileError(e instanceof Error?e.message:"Perfil indisponível."); selectContext(""); }
+  }
   async function refresh() {
     const c: Context = await api("context");
     set(c);
     if (c.state !== "ready") {
       data(null);
-      maps([]);
-      return;
+      maps([]);setMapNotices(0);
+      setProfile(null); selectContext(""); setProfileError("");
+      return c;
     }
-    const [d, l, user] = await Promise.all([
+    const [d, l] = await Promise.all([
       c.admin ? api("directory") : null,
-      api("layers"),
-      profile(),
+      api("layers").catch(()=>null),
     ]);
-    identify(user);
     data(d);
-    maps(l);
+    setMapError(l===null); maps(l??[]);
+    if(!c.admin){try{const n=await api("map_notices");setMapNotices(Array.isArray(n)?n.length:0);}catch{setMapNotices(0);}}else setMapNotices(0);
+    await refreshProfile();
+    lastRefresh.current=Date.now();
+    return c;
   }
   function clear() {
-    identify(undefined);
-    select("");
     set(undefined);
     data(null);
-    maps([]);
+    maps([]);setMapNotices(0);
+    setProfile(null); selectContext(""); setProfileError("");
     go("mesa");
   }
-  async function work(fn: () => Promise<void>) {
+  async function work(fn: () => Promise<unknown>, quiet=false) {
     if (lock.current) return false;
     lock.current = true;
     wait(true);
+    setSilent(quiet);
     say("");
     try {
       await fn();
@@ -687,6 +192,7 @@ function App() {
       return false;
     } finally {
       wait(false);
+      setSilent(false);
       lock.current = false;
     }
   }
@@ -694,11 +200,52 @@ function App() {
     work(async () => {
       await api(op, b, file);
       await refresh();
-      say("Alteração confirmada pelo servidor.");
+      notify("success","Alteração confirmada pelo servidor.");
     });
+  const runAccount:AccountRun=async(op,b)=>{
+    if(lock.current)return {status:"unknown"};
+    lock.current=true;wait(true);say("");setToast(null);
+    try{
+      let receipt;
+      try{receipt=await api(op,b)}
+      catch(e){
+        // An error can occur after provider creation or after municipal commit.
+        // Re-read once. Never resend the mutation automatically.
+        try{await refresh()}catch{clear()}
+        const explanation=e instanceof Error&&e.message!=="Failed to fetch"?e.message.slice(0,240):"";
+        notify("warning","Não foi possível confirmar a operação."+(explanation?" "+explanation:"")+" Confira a lista antes de repetir.");
+        return {status:"unknown"};
+      }
+      if(receipt?.needsPassword===true&&op==="resume_enrollment")return {status:"password_required",login:receipt.login};
+      const create=op==="create"||op==="resume_enrollment";
+      const valid=create?typeof receipt?.login==="string"&&receipt.login.length>0&&typeof receipt?.subject==="string":receipt?.ok===true;
+      if(!valid){try{await refresh()}catch{clear()}notify("warning","O servidor não retornou um comprovante válido. Confira a lista.");return {status:"unknown"}}
+      const result={login:create?receipt.login:undefined,providerCreated:create?receipt.providerCreated===true:undefined,alreadyConfirmed:receipt.alreadyConfirmed===true};
+      try{await refresh();notify("success",op==="account_password_reset"&&result.alreadyConfirmed?"Redefinição já confirmada anteriormente. Nenhuma nova senha foi aplicada.":"Alteração confirmada pelo servidor.");return {status:"confirmed",...result}}
+      catch{clear();notify("warning","Alteração confirmada, mas a lista não atualizou. Consulte novamente; não repita a gravação.");return {status:"confirmed_stale",...result}}
+    }finally{wait(false);lock.current=false}
+  };
+  const runStructure:Run=async(op,b)=>{
+    if(lock.current)return false;
+    lock.current=true;wait(true);say("");setToast(null);
+    let committed=false;
+    try{
+      await api(op,b);committed=true;
+      await refresh();
+      const label=op==="section"?"Secretaria cadastrada":op==="department"?"Departamento cadastrado":op==="unit"?"Unidade cadastrada":op==="structure_edit"?"Cadastro atualizado":b.active==="yes"?"Estrutura reativada":"Estrutura desativada";
+      notify("success",label+" com sucesso.");
+      return true;
+    }catch(e){
+      if(committed){notify("warning","Alteração confirmada, mas a lista não atualizou. Atualize o ambiente antes de repetir.");return true;}
+      const message=e instanceof Error?e.message:"Não foi possível concluir o cadastro.";
+      notify(/já existe|duplicad|não é possível desativar/i.test(message)?"warning":"error",message);
+      return false;
+    }finally{wait(false);lock.current=false}
+  };
   async function exit() {
     clear();
-    mark(false);
+    setToast(null);
+    setVerifiedActor("");mark(false);
     if (client) await client.auth.signOut({ scope: "local" });
   }
   const login = (e: FormEvent<HTMLFormElement>) => {
@@ -729,85 +276,100 @@ function App() {
         await exit();
         throw Error("A identidade não foi confirmada.");
       }
-      mark(true);
+      setVerifiedActor(v.data.user.id);mark(true);
       await refresh();
     });
   };
   const ready = ctx?.state === "ready";
-  if (!signed && tour) return <Tour close={() => preview(false)} />;
+  const current = profile?.contexts.find(c=>contextKey(c)===selection);
+  const displayName = profile?.preferred || ctx?.name || "";
+  const governanceAllowed = !!ctx?.admin && (!profile || current?.role==="admin");
+  const accountListMemory=useMemo(newAccountListMemory,[verifiedActor,selection,signed,ready,governanceAllowed]);
+  const healthAllowed=!!ctx?.health_foundation&&(!profile||governanceAllowed||(current?.role==="secretario"&&current.sec==="saude_vigilancia_sanitaria"&&!current.unit));
+  const aceAllowed=!!ctx?.ace_field&&(!profile||(current?.sec==="saude_vigilancia_sanitaria"&&["servidor","operacional"].includes(current.role)));
+  const acsAllowed=!!ctx?.acs_field&&(!profile||(current?.sec==="saude_vigilancia_sanitaria"&&["servidor","operacional"].includes(current.role)));
+  const acsRegistryAllowed=!!ctx?.acs_registry&&(!profile||(current?.sec==="saude_vigilancia_sanitaria"&&["servidor","operacional"].includes(current.role)));
+  const acsCareAllowed=!!ctx?.acs_care&&(!profile||(current?.sec==="saude_vigilancia_sanitaria"&&["servidor","operacional"].includes(current.role)));
+  const ubsRoles=(!profile||current?.sec==="saude_vigilancia_sanitaria"&&["servidor","operacional"].includes(current.role))?(ctx?.ubs_roles??[]):[];
+  const fieldAttention=useFieldAttention({actor:verifiedActor,context:selection,active:signed&&ready&&page==="mesa",acs:acsAllowed,ace:aceAllowed,care:acsCareAllowed,epoch:deskEpoch});
+  const ubsWork=useUbsWorkAttention({actor:verifiedActor,context:selection,active:signed&&ready&&page==="mesa",roles:ubsRoles,epoch:deskEpoch});
+  function openGovernance(){ void work(async()=>{await refresh();go("gov")}) }
+  function openDestination(id:Destination,start?:WorkStart){
+    if(id==="profile"){openMyProfile();return;}
+    if(id==="report:health"){if(healthAllowed)void work(async()=>{const c=await refresh();if(c.state==="ready"&&c.health_foundation)go(id);else notify("warning","Esta jornada não está disponível.");});return;}
+    if(id.startsWith("visa:")){const role=id.slice(5),manager=role==="management";if(manager?healthAllowed:ubsRoles.includes(role))void work(async()=>{const c=await refresh();if(c.state==="ready"&&(manager?c.health_foundation:c.ubs_roles?.includes(role))){setWorkStart(start);go(id)}else notify("warning","Esta jornada não está disponível.");});return;}
+    if(id.startsWith("epi:")){const role=id.slice(4),manager=["catalog","indicators"].includes(role);if(manager?healthAllowed:ubsRoles.includes(role))void work(async()=>{const c=await refresh();if(c.state==="ready"&&(manager?c.health_foundation:c.ubs_roles?.includes(role))){setWorkStart(start);go(id)}else notify("warning","Esta jornada não está disponível.");});return;}
+    if(id.startsWith("ace:")){const field=id==="ace:field"||id==="ace:agenda";if(field?aceAllowed:ubsRoles.includes("entomology"))void work(async()=>{const c=await refresh();if(c.state==="ready"&&(field?c.ace_field:c.ubs_roles?.includes("entomology")))go(id);else notify("warning","Esta jornada não está disponível.");});return;}
+    if(id.startsWith("ubs:")){const role=id.slice(4);if(ubsRoles.includes(role))void work(async()=>{const c=await refresh();if(c.state==="ready"&&c.ubs_roles?.includes(role)){setWorkStart(start);go(id);}else notify("warning","Esta jornada não está disponível.");});return;}
+    if(["acs:care","acs:search","acs:demands","acs:catalog"].includes(id)){if(id==="acs:catalog"?healthAllowed:acsCareAllowed)void work(async()=>{const c=await refresh();if(c.state==="ready"&&(id==="acs:catalog"?c.health_foundation:c.acs_care))go(id);else notify("warning","Esta jornada não está disponível.");});return;}
+    if(id==="acs:registry"||id==="acs:reviews"){if(id==="acs:registry"?acsRegistryAllowed:healthAllowed)void work(async()=>{const c=await refresh();if(c.state==="ready"&&(id==="acs:registry"?c.acs_registry:c.health_foundation))go(id);else notify("warning","Esta jornada não está disponível.");});return;}
+    if(id.startsWith("acs:")){if(acsAllowed)void work(async()=>{const c=await refresh();if(c.acs_field&&c.state==="ready")go(id);else notify("warning","Esta jornada não está disponível.");});return;}
+    if(id.startsWith("health:")||id.startsWith("registry:")){if(healthAllowed)void work(async()=>{const c=await refresh();if(c.health_foundation&&c.state==="ready")go(id);else notify("warning","Esta atividade não está disponível neste momento.");});return;}
+    if(id==="shared-map"&&(layers.length>0||mapNotices>0)&&!ctx?.admin){go("shared-map");say("");return;}
+    if(!governanceAllowed)return;
+    if(id.startsWith("admin:")){void work(async()=>{
+      const c=await refresh();
+      if(c.admin&&c.state==="ready"&&adminJourneys(c.admin_journeys).some(j=>"admin:"+j.id===id))go(id);
+      else notify("warning","Esta atividade não está disponível neste momento.");
+    });return;}
+    if(["gov","users","org","map"].includes(id))void work(async()=>{await refresh();go(id)});
+  }
+  // Check permissions in the background only at the home surface.
+  // Do not refresh over a user actively filling another screen.
+  useEffect(()=>{
+    if(!signed||!ready||page!=="mesa")return;
+    const check=()=>{if(document.visibilityState==="visible"&&document.activeElement?.getAttribute("role")!=="combobox"&&!lock.current&&Date.now()-lastRefresh.current>60000)void work(refresh,true)};
+    const timer=window.setInterval(check,60000);
+    window.addEventListener("focus",check);document.addEventListener("visibilitychange",check);
+    return()=>{window.clearInterval(timer);window.removeEventListener("focus",check);document.removeEventListener("visibilitychange",check);};
+  },[signed,ready,page]);
+  async function changeOwnPassword(e:FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if(!ready||!client||lock.current)return;
+    const b=read(e.currentTarget);e.currentTarget.reset();
+    if(b.next!==b.repeat||b.next===b.current||b.next.trim().length<12||b.next.length>128){say("Confira a confirmação e escolha outra senha de pelo menos 12 caracteres.");return;}
+    lock.current=true;wait(true);say("");
+    try{
+      const before=await client.auth.getUser();
+      const id=before.data.user?.id;
+      if(before.error||!id||before.data.user?.is_anonymous!==false)throw Error("Entre novamente para confirmar sua identidade.");
+      const result=await client.auth.updateUser({password:b.next,current_password:b.current});
+      if(result.error||result.data.user?.id!==id)throw Error("Não foi possível alterar a senha. Confira a senha atual e os requisitos, ou entre novamente.");
+      await exit();confirmPassword(true);
+    }catch(e){say(e instanceof Error?e.message:"Não foi possível confirmar a alteração.");}
+    finally{wait(false);lock.current=false;}
+  }
+  function openMyProfile(){go("profile");say("");}
+  function chooseContext(key:string){if(profile?.contexts.some(c=>contextKey(c)===key)){selectContext(key);go("mesa");say("");}}
+  const compactGovernance=!!(signed&&ready&&governanceAllowed&&(page==="users"||page==="org"));
   return (
     <div className="app">
       <MatrixHeader
-        name={signed && ready ? display : undefined}
-        photo={me?.photo}
-        personal={
-          signed && ready
-            ? () => {
-                say("");
-                go("profile");
-              }
-            : undefined
-        }
-        context={
-          signed &&
-          ready &&
-          me &&
-          current && (
-            <div className="context">
-              {me.contexts.length > 1 ? (
-                <select
-                  aria-label="Alternar contexto"
-                  disabled={busy}
-                  value={keyOf(current)}
-                  onChange={(e) => {
-                    select(e.target.value);
-                    say("");
-                    go("mesa");
-                  }}
-                >
-                  {me.contexts.map((c) => (
-                    <option key={keyOf(c)} value={keyOf(c)}>
-                      {caption(c)}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                caption(current)
-              )}
-            </div>
-          )
-        }
-        home={
-          signed && ready
-            ? () => {
-                go("mesa");
-                say("");
-                void work(refresh);
-              }
-            : undefined
-        }
-        manage={
-          signed && ready && ctx.admin
-            ? () =>
-                void work(async () => {
-                  await refresh();
-                  const admin = me?.contexts.find((c) => c.role === "admin");
-                  if (admin) select(keyOf(admin));
-                  go("gov");
-                })
-            : undefined
-        }
+        name={signed && ready ? displayName : undefined}
+        fullName={signed && ready ? ctx.name : undefined}
+        job={signed && ready ? profile?.job : undefined}
+        changePassword={signed && ready ? ()=>{go("password");say("");} : undefined}
+        refresh={signed && ready ? ()=>void work(async()=>{await refresh();notify("info","Ambiente atualizado.")}) : undefined}
+        photo={signed && ready ? profile?.photo : undefined}
+        contexts={signed && ready ? profile?.contexts : undefined}
+        current={signed && ready ? current : undefined}
+        choose={signed && ready ? chooseContext : undefined}
+        openProfile={signed && ready ? openMyProfile : undefined}
+        home={signed && ready ? () => { setDeskEpoch(n=>n+1);go("mesa"); say(""); } : undefined}
+        manage={signed && ready && governanceAllowed ? openGovernance : undefined}
         exit={signed ? () => void work(exit) : undefined}
         busy={busy}
       />
-      <main>
+      {toast&&<TransactionNotice key={toast.id} kind={toast.kind} text={toast.text} className="matrix-toast" onClose={()=>setToast(null)}/>}
+      <main className={compactGovernance?"governance-compact-main":signed&&ready&&(page==="map"||page==="shared-map")?"m03-main":signed&&ready&&page.startsWith("health:")?"s01-main":signed&&ready&&(page==="report:health"||page.startsWith("registry:")||page.startsWith("visa:")||page.startsWith("epi:")||page.startsWith("ace:")||page.startsWith("acs:")||page.startsWith("ubs:"))?"s02-main":undefined}>
         <fieldset disabled={busy}>
           {msg && (
             <p className="notice" role="status">
               {msg}
             </p>
           )}
-          {busy && <p role="status">Consultando o serviço…</p>}
+          {busy && !silent && <p role="status">Consultando o serviço…</p>}
+          <JourneyRenderBoundary key={verifiedActor+":"+selection+":"+page} back={()=>{go("mesa");say("")}}><Suspense fallback={<section className="card" role="status">Carregando a atividade…</section>}>
           {!signed && passwordConfirmed ? (
             <div className="success-overlay">
               <section
@@ -823,32 +385,20 @@ function App() {
                   }
                 }}
               >
-                <div className="success-icon">
-                  <CheckCircle2 aria-hidden="true" />
-                </div>
+                <div className="success-icon"><CheckCircle2 aria-hidden="true" /></div>
                 <h1 id="password-success-title">Senha alterada com sucesso!</h1>
-                <p id="password-success-description">
-                  Sua nova senha foi confirmada. Entre novamente com ela para
-                  acessar a MatrixIA.
-                </p>
-                <button
-                  className="primary"
-                  type="button"
-                  autoFocus
-                  onClick={() => {
-                    returnToLogin.current = true;
-                    confirmPassword(false);
-                  }}
-                >
-                  OK
-                </button>
+                <p id="password-success-description">Sua nova senha foi confirmada. Entre novamente com ela para acessar a MatrixIA.</p>
+                <button className="primary" type="button" autoFocus onClick={() => {
+                  returnToLogin.current = true;
+                  confirmPassword(false);
+                }}>OK</button>
               </section>
             </div>
           ) : !signed ? (
             <section className="entry card entry--access entry--login">
               <MiaAvatar caption={false} />
               <h1>Entre na MatrixIA</h1>
-              <p>Use seu login ou e-mail da prefeitura.</p>
+              <p>Olá! Eu sou a MIA. Informe seu login ou e-mail da prefeitura e sua senha para entrar.</p>
               {client ? (
                 <form onSubmit={login}>
                   <label>
@@ -873,13 +423,6 @@ function App() {
                   </label>
                   <button className="primary">
                     Entrar <ArrowRight />
-                  </button>
-                  <button
-                    type="button"
-                    style={{ width: "100%", marginTop: 12 }}
-                    onClick={() => preview(true)}
-                  >
-                    Conhecer as telas sem entrar
                   </button>
                 </form>
               ) : (
@@ -954,74 +497,73 @@ function App() {
               <h1>
                 {ctx.state === "inactive"
                   ? "Conta suspensa"
-                  : "Vínculo pendente"}
+                  : ctx.state==="reset_pending"?"Redefinição de senha em conferência":"Vínculo pendente"}
               </h1>
               <p>
                 Procure a administração da prefeitura para verificar o cadastro.
               </p>
               <button onClick={() => void work(refresh)}>Atualizar</button>
             </section>
-          ) : page === "profile" && me ? (
-            <Identity
-              changed={() =>
-                void work(async () => {
-                  await exit();
-                  confirmPassword(true);
-                })
-              }
-              p={me}
-              saved={identify}
-              back={() => {
-                go("mesa");
-                say("");
-              }}
-            />
-          ) : page === "shared" ? (
-            <>
-              <button onClick={() => go("mesa")}>Voltar ao Espaço MIA</button>
-              <Maps dir={null} run={run} layers={layers} />
-            </>
-          ) : page === "mesa" || !ctx.admin ? (
-            <section className="desk welcome">
-              <MiaAvatar caption={false} />
-              <strong>ESPAÇO MIA</strong>
-              <h1>Olá, {display.split(" ")[0]}!</h1>
-              {current && <p>{caption(current)}</p>}
-              <div className="card today">
-                <h2>Minhas jornadas</h2>
-                {current?.journeys.length ? (
-                  current.journeys.map((j) => <p key={j}>{j}</p>)
-                ) : (
-                  <p>Você ainda não tem jornadas neste contexto.</p>
-                )}
-                {current?.role === "admin" && ctx.admin && (
-                  <p>
-                    Abra a Governança em Configurações para gerenciar a equipe.
-                  </p>
-                )}
-                {!ctx.admin && layers.length > 0 && (
-                  <button onClick={() => go("shared")}>
-                    Mapa compartilhado
-                  </button>
-                )}
-                <button onClick={() => go("profile")}>
-                  Ver meu perfil <ArrowRight size={17} />
-                </button>
-              </div>
+          ) : page === "profile" ? (
+            profile ? <ProfileView profile={profile} back={()=>go("mesa")} save={async edit=>{if(lock.current)throw Error("Aguarde a operação atual.");lock.current=true;wait(true);try{const p=await profileApi(undefined,edit);setProfile(p);return p;}finally{wait(false);lock.current=false;}}}/> :
+            <section className="card entry"><h1>Meu Perfil</h1><p role="alert">{profileError||"Perfil indisponível."}</p><button onClick={()=>void work(refreshProfile)}>Tentar novamente</button><button onClick={()=>go("mesa")}>Voltar ao Espaço MIA</button></section>
+          ) : page === "password" ? (
+            <section className="entry card entry--access entry--password">
+              <MiaAvatar caption={false}/>
+              <h1>Alterar senha</h1>
+              <p>Informe sua senha atual e escolha uma nova. Você entrará novamente ao concluir.</p>
+              <form onSubmit={changeOwnPassword}>
+                <label>Senha atual<input type="password" name="current" autoComplete="current-password" required/></label>
+                <label>Nova senha · mínimo de 12 caracteres<input type="password" name="next" autoComplete="new-password" minLength={12} maxLength={128} required/></label>
+                <label>Confirme a nova senha<input type="password" name="repeat" autoComplete="new-password" required/></label>
+                <button className="primary">Alterar senha</button>
+                <button type="button" className="quiet-back" onClick={()=>{go("mesa");say("");}}>Voltar ao Espaço MIA</button>
+              </form>
             </section>
-          ) : (
-            <>
-              <button
-                onClick={() => {
-                  go("mesa");
-                  void work(refresh);
-                }}
-              >
-                <ChevronLeft />
-                Mesa da MIA
-              </button>
-              <h1>Governança</h1>
-              <nav>
+          ) : page === "mesa" ? (
+            <><PrivateG03Desk key={verifiedActor+":"+selection+":"+deskEpoch} actor={verifiedActor} chat={(question,signal,previousId)=>miaChat(question,verifiedActor,signal,previousId)} chatStatus={()=>miaChatStatus(verifiedActor)} searchEditor={(target,cancel,done,action)=><MiaSearchReschedule key={target.case+":"+target.revision+":"+action} actor={verifiedActor} target={target} action={action} cancel={cancel} done={done}/>} allowAdmin={governanceAllowed} name={displayName} actions={[...deskActions(governanceAllowed,(layers.length>0||mapNotices>0)&&!ctx.admin),...(governanceAllowed?administrativeActions(catalogue):[]),...(healthAllowed?[healthSetupAction,...healthFoundationActions,...healthRegistryActions]:[]),...(acsAllowed?acsFieldActions:[]),...(acsRegistryAllowed?[acsRegistryAction]:[]),...(healthAllowed?[acsReviewAction,healthCatalogAction,healthReportAction]:[]),...(acsCareAllowed?acsCareActions:[]),...visaActions.filter(a=>a.id==="visa:management"?healthAllowed:ubsRoles.includes(a.id.slice(5))),...epiActions.filter(a=>["epi:catalog","epi:indicators"].includes(a.id)?healthAllowed:ubsRoles.includes(a.id.slice(4))),...aceActions.filter(a=>a.id==="ace:field"?aceAllowed:ubsRoles.includes("entomology")),...ubsActions.filter(a=>ubsRoles.includes(a.id.slice(4)))]} open={openDestination} warning={mapError?"Mapa indisponível. Atualize o ambiente para tentar novamente.":profileError?"Perfil indisponível neste momento. Você pode tentar novamente em Meu Perfil.":ctx.origin?.status==="pending_review"?"A origem funcional precisa ser confirmada pela Governança antes das futuras atividades operacionais.":undefined} warningTone={mapError||profileError?"error":"attention"} attention={[...(!ctx.admin&&mapNotices>0?[{title:"Mapa municipal atualizado",summary:mapNotices===1?"1 camada precisa de conferência.":mapNotices+" camadas precisam de conferência.",actionLabel:"Conferir mapa",onAction:()=>openDestination("shared-map")}]:[]),...fieldAttention.map(a=>({...a,onAction:()=>openDestination(a.destination)})),...ubsWork.map(a=>({...a,onAction:()=>openDestination(a.destination,a.start)}))]}/></>
+          ) : page==="health:setup"&&healthAllowed ? (
+            <HealthSetupWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} back={()=>{go("mesa");say("")}} open={openDestination}/>
+          ) : page==="report:health"&&healthAllowed ? (
+            <HealthReportWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} back={()=>{go("mesa");say("")}}/>
+          ) : page.startsWith("visa:")&&(page==="visa:management"?healthAllowed:ubsRoles.includes(page.slice(5))) ? (
+            <SanitaryWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} role={page.slice(5) as VisaRole} start={workStart} back={()=>{go("mesa");say("")}}/>
+          ) : page.startsWith("epi:")&&(["epi:catalog","epi:indicators"].includes(page)?healthAllowed:ubsRoles.includes(page.slice(4))) ? (
+            <EpiWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} role={page.slice(4) as EpiRole} start={workStart} back={()=>{go("mesa");say("")}}/>
+          ) : ((page==="ace:field"||page==="ace:agenda")&&aceAllowed)||(page==="ace:entomology"&&ubsRoles.includes("entomology")) ? (
+            <AceWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} role={page==="ace:entomology"?"entomology":"field"} start={page==="ace:agenda"?"agenda":"map"} back={()=>{go("mesa");say("")}}/>
+          ) : page==="ubs:vaccination_manage" && ubsRoles.includes("vaccination_manage") ? (
+            <VaccinationCatalogWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} back={()=>{go("mesa");say("")}}/>
+          ) : (page==="ubs:pharmacy_manage"||page==="ubs:pharmacy_dispense") && ubsRoles.includes(page.slice(4)) ? (
+            <PharmacyWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} role={page==="ubs:pharmacy_manage"?"pharmacy_manage":"pharmacy_dispense"} start={workStart} back={()=>{go("mesa");say("")}}/>
+          ) : page==="ubs:panel" && ubsRoles.includes("panel") ? (
+            <UbsPanel key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} back={()=>{go("mesa");say("")}}/>
+          ) : ["ubs:transport_manage","ubs:transport_driver"].includes(page) && ubsRoles.includes(page.slice(4)) ? (
+            <TransportWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} role={page.slice(4) as TransportRole} start={workStart} back={()=>{go("mesa");say("")}}/>
+          ) : ["ubs:regulation_review","ubs:regulation_ops","ubs:exam_collection","ubs:exam_result"].includes(page) && ubsRoles.includes(page.slice(4)) ? (
+            <RegulationWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} role={page.slice(4) as RegRole} start={workStart} back={()=>{go("mesa");say("")}}/>
+          ) : page.startsWith("ubs:") && ubsRoles.includes(page.slice(4)) ? (
+            <UbsWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} role={page.slice(4) as Exclude<UbsRole,"panel">} start={workStart} back={()=>{go("mesa");say("")}}/>
+          ) : (["acs:care","acs:search","acs:demands"].includes(page)&&acsCareAllowed)||(page==="acs:catalog"&&healthAllowed) ? (
+            <AcsCareWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} manager={page==="acs:catalog"} start={page==="acs:search"?"searches":page==="acs:demands"?"demands":"followups"} back={()=>{go("mesa");say("")}}/>
+          ) : page==="acs:registry" && acsRegistryAllowed || page==="acs:reviews" && healthAllowed ? (
+            <AcsRegistryWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} manager={page==="acs:reviews"} back={()=>{go("mesa");say("")}}/>
+          ) : page.startsWith("acs:") && acsAllowed ? (
+            <AcsWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} start={page==="acs:agenda"?"agenda":"territory"} back={()=>{go("mesa");say("")}}/>
+          ) : page.startsWith("registry:") && healthAllowed ? (
+            <RegistryWorkspace key={verifiedActor+":"+selection+":"+page} actor={verifiedActor} start={page.slice(9) as RegistryTab} back={()=>{go("mesa");say("")}} openMap={ctx.admin?()=>openDestination("map"):layers.length>0?()=>openDestination("shared-map"):undefined}/>
+          ) : page.startsWith("health:") && healthAllowed ? (
+            <HealthFoundation key={verifiedActor+":"+selection+":"+page} start={page.slice(7) as HealthTab} back={()=>{go("mesa");say("")}} openMunicipal={governanceAllowed?()=>openDestination("org"):undefined} openMap={ctx.admin?()=>openDestination("map"):layers.length>0?()=>openDestination("shared-map"):undefined}/>
+          ) : page === "shared-map" && !ctx.admin ? (
+            <><button onClick={()=>go("mesa")}><ChevronLeft/>Espaço MIA</button><h1>Mapa compartilhado</h1><Maps dir={null} run={run} layers={layers} refresh={refresh}/></>
+          ) : governanceAllowed && ctx.admin ? (
+            <div className={compactGovernance?"governance-space governance-compact":"governance-space"}>
+              <div className="governance-heading">
+                <div className="governance-breadcrumb"><button onClick={()=>{go("mesa");say("");}}>Espaço MIA</button><span>›</span><button onClick={()=>go("gov")}>Governança</button>{!compactGovernance&&page!=="gov"&&<><span>›</span><span>{page==="users"?"Usuários":page==="org"?"Estrutura":page==="journeys"?"Jornadas":"Mapa compartilhado"}</span></>}</div>
+                <h1>{compactGovernance?(page==="users"?"Usuários":"Estrutura municipal"):"Governança"}</h1>
+                {selectedAdmin&&(compactGovernance?<div className="governance-journey-context"><div><h2>{selectedAdmin.label}</h2><p>{selectedAdmin.description}</p></div><button className="quiet-back" onClick={()=>go("gov")}>Voltar às jornadas administrativas</button></div>:<><h2>{selectedAdmin.label}</h2><p>{selectedAdmin.description}</p><button className="quiet-back" onClick={()=>go("gov")}>Voltar às jornadas administrativas</button></>)}
+              </div>
+              <nav className="governance-nav">
                 {ctx.admin && dir && (
                   <>
                     <button
@@ -1046,6 +588,7 @@ function App() {
                     </button>
                   </>
                 )}
+                <button type="button" aria-pressed={page === "journeys"} onClick={()=>{say("");go("journeys")}}><ShieldCheck/>Jornadas</button>
                 <button
                   aria-pressed={page === "map"}
                   onClick={() => {
@@ -1056,41 +599,36 @@ function App() {
                   <Layers />
                   Mapa compartilhado
                 </button>
-                <button
-                  onClick={() =>
-                    void work(async () => {
-                      clear();
-                      await refresh();
-                      go("gov");
-                    })
-                  }
-                >
-                  Atualizar
-                </button>
               </nav>
               {page === "gov" ? (
-                <section className="card">
+                <><section className="card governance-start">
                   <h2>Por onde começar?</h2>
-                  <p>
-                    {ctx.admin
-                      ? "Em Estrutura, confira as secretarias e cadastre suas unidades. Depois, em Usuários, crie a conta e escolha o papel."
-                      : "Consulte as camadas disponíveis para sua pasta no mapa compartilhado."}
-                  </p>
-                </section>
+                  <p>Escolha a área que deseja organizar.</p>
+                  <div className="governance-options">
+                    <button onClick={()=>go("users")}><Users/><span>Usuários<small>{dir ? dir.users.length+" contas cadastradas" : "Consultar contas"}{dir&&dir.pending.length>0?" · "+dir.pending.length+" cadastros a conferir":""}</small></span><ArrowRight/></button>
+                    <button onClick={()=>go("org")}><Building2/><span>Estrutura<small>{dir?dir.sections.length+" secretarias cadastradas":"Consultar estrutura"}</small></span><ArrowRight/></button>
+                    <button onClick={()=>go("journeys")}><ShieldCheck/><span>Jornadas<small>Catálogo, disponibilização e histórico</small></span><ArrowRight/></button>
+                    <button onClick={()=>go("map")}><Layers/><span>Mapa compartilhado<small>{mapError?"Consulta indisponível":layers.length+" camadas disponíveis"}</small></span><ArrowRight/></button>
+                  </div>
+                </section><AdminJourneysPanel catalog={catalogue} open={openDestination}/></>
               ) : page === "org" && dir ? (
-                <Structure dir={dir} run={run} />
+                <Structure key={route} journey={selectedAdmin?.id} dir={dir} run={runStructure} detail={body=>api("structure_detail",body)} />
               ) : page === "users" && dir ? (
-                <Accounts dir={dir} run={run} />
+                <Accounts key={route} journey={selectedAdmin?.id} dir={dir} run={runAccount} memory={accountListMemory} />
+              ) : page === "journeys" ? (
+                <><AdminJourneysPanel catalog={catalogue} open={openDestination}/><PrivateG03Desk key={verifiedActor+":"+selection+":gov-journeys"} actor={verifiedActor} allowAdmin={governanceAllowed} name={displayName} actions={[]} open={openDestination} surface="governance"/></>
               ) : page === "map" ? (
-                <Maps dir={dir} run={run} layers={layers} />
+                mapError ? <button disabled={busy} onClick={()=>void work(refresh)}>Tentar carregar o mapa novamente</button> : <Maps key={route} journey={selectedAdmin?.id} dir={dir} run={run} layers={layers} refresh={refresh} />
               ) : (
                 <p>Opção indisponível.</p>
               )}
-            </>
-          )}
+            </div>
+          ) : <section className="card"><h1>Área indisponível neste contexto</h1><button onClick={()=>go("mesa")}>Voltar ao Espaço MIA</button></section>}
+          </Suspense></JourneyRenderBoundary>
         </fieldset>
       </main>
     </div>
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);
+
